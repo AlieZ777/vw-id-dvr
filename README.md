@@ -48,11 +48,11 @@
 > 先停稳挂 P 挡，核对车机版本、记录仪型号及发布说明，并备份重要录像。以下步骤以你已有的、获授权的车机 SSH 维护连接为前提。
 
 1. **下载完整直装包。** 从 [Releases](https://github.com/AlieZ777/vw-id-dvr/releases) 选择对应安装包并核对校验值。GitHub 自动生成的 `Source code (zip)` 不是安装包。
-2. **用 WinSCP 上传。** 电脑接入可访问车机的网络；在 WinSCP 选 **SCP**，填写车机 SSH 地址、端口和你自己的维护账号。解压后，把整个 `R33-Refactor-install` 文件夹上传到车机的 `/lge/app_rw/`，保持内部目录结构，不要只传一个 JAR 或脚本。
+2. **用 WinSCP 上传。** 电脑接入可访问车机的网络；在 WinSCP 选 **SCP**，填写车机 SSH 地址、端口和你自己的维护账号。解压后，把整个 `VW-ID-DVR-install` 文件夹上传到车机的 `/lge/app_rw/`，保持内部目录结构，不要只传一个 JAR 或脚本。
 3. **用 PuTTY 安装。** 使用同一个车机地址和 SSH 端口连接，执行：
 
    ```sh
-   /bin/sh /lge/app_rw/R33-Refactor-install/install.sh
+   /bin/sh /lge/app_rw/VW-ID-DVR-install/install.sh
    ```
 
 4. **核对安装结果。** 按安装器提示确认菜单注册，到车机菜单打开「行车记录仪」，在「设置」最底端核对软件版本和构建号。升级使用新版完整包，让安装器处理旧版切换；不要先手动删除文件。若状态未确认，以对应发行说明的恢复步骤为准。
