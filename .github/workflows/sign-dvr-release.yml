@@ -1,0 +1,93 @@
+name: Sign 3001 DVR release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: 'Verify the configured key, or sign a reviewed draft asset'
+        required: true
+        default: verify-key
+        type: choice
+        options:
+          - verify-key
+          - sign-draft
+      tag:
+        description: 'Stable draft release tag (vX.Y.Z)'
+        required: false
+        type: string
+      zip_sha256:
+        description: 'SHA-256 of the exact reviewed ZIP attached to the draft'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sign-dvr-release
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    if: github.repository == 'AlieZ777/vw-id-dvr' && github.ref == 'refs/heads/main'
+    environment: release-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify the key or sign the reviewed draft asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+          TAG: ${{ inputs.tag }}
+          EXPECTED_ZIP_SHA: ${{ inputs.zip_sha256 }}
+          EXPECTED_KEY_SHA: ${{ vars.DVR_PUBLIC_KEY_SHA256 }}
+          SIGNING_PFX_B64: ${{ secrets.DVR_SIGNING_PFX_B64 }}
+          SIGNING_PFX_PASSWORD: ${{ secrets.DVR_SIGNING_PFX_PASSWORD }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          export LANG=C.UTF-8
+          [[ "$OPERATION" == verify-key || "$OPERATION" == sign-draft ]]
+          [[ "$EXPECTED_KEY_SHA" =~ ^[a-fA-F0-9]{64}$ ]]
+          [[ -n "$SIGNING_PFX_B64" && -n "$SIGNING_PFX_PASSWORD" ]]
+          work=$(mktemp -d)
+          trap 'rm -f -- "$work/key.pfx" "$work/private.pem" "$work/public.pem" "$work/probe.sig"; rmdir --ignore-fail-on-non-empty "$work"' EXIT
+          cd "$work"
+          repo=AlieZ777/vw-id-dvr
+          zip="vw-id-dvr-$TAG-3001.zip"
+          draft() {
+            gh release view "$TAG" -R "$repo" --json tagName,isDraft,isPrerelease |
+              jq -e --arg tag "$TAG" '.tagName == $tag and .isDraft and (.isPrerelease | not)' >/dev/null
+          }
+          printf '%s' "$SIGNING_PFX_B64" | base64 -d >key.pfx
+          openssl pkcs12 -in key.pfx -nocerts -noenc -passin env:SIGNING_PFX_PASSWORD -out private.pem
+          rm -f -- key.pfx
+          unset SIGNING_PFX_B64 SIGNING_PFX_PASSWORD
+          openssl pkey -in private.pem -pubout -out public.pem
+          fingerprint=$(openssl pkey -pubin -in public.pem -outform DER | sha256sum | cut -d ' ' -f 1)
+          [[ "$fingerprint" = "${EXPECTED_KEY_SHA,,}" ]]
+          if [[ "$OPERATION" == verify-key ]]; then
+            printf 'vw-id-dvr-signing-self-test-v1\n' | openssl dgst -sha256 -sign private.pem -out probe.sig
+            rm -f -- private.pem
+            printf 'vw-id-dvr-signing-self-test-v1\n' | openssl dgst -sha256 -verify public.pem -signature probe.sig
+            printf 'Verified signing key. Public key SHA-256: %s\n' "$fingerprint"
+            exit 0
+          fi
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+          [[ "$EXPECTED_ZIP_SHA" =~ ^[a-fA-F0-9]{64}$ ]]
+          draft
+          gh release download "$TAG" -R "$repo" -p "$zip"
+          [[ $(stat -c %s "$zip") -le 33554432 ]]
+          printf '%s  %s\n' "${EXPECTED_ZIP_SHA,,}" "$zip" | sha256sum -c -
+          [[ "$(unzip -p "$zip" VERSION)" == "${TAG#v}" ]]
+          payload() {
+            printf 'vw-id-dvr-update-v1\n%s\n%s\n3001\n' "$repo" "$TAG"
+            cat -- "$zip"
+          }
+          payload | openssl dgst -sha256 -sign private.pem -out "$zip.sig"
+          rm -f -- private.pem
+          payload | openssl dgst -sha256 -verify public.pem -signature "$zip.sig"
+          draft
+          gh release upload "$TAG" -R "$repo" "$zip.sig"
