@@ -76,4 +76,4 @@
 
 要是这个项目恰好帮上了你，欢迎赞赏支持一下。多谢 :)
 
-<img src="https://raw.githubusercontent.com/AlieZ777/fawvw-3001-tencentmycar-fix/main/images/buymecoffee.jpeg" alt="赞赏码" width="200">
+<img src="https://raw.githubusercontent.com/AlieZ777/fawvw-3001-tencentmycar-fix/main/images/buymecoffee.jpeg" alt="赞赏码" width="320">
