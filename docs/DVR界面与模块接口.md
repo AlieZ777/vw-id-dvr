@@ -6,7 +6,7 @@
 
 | 本机请求 | 数据与语义 |
 | --- | --- |
-| `GET /api/info` | `connected`、`session`、`brand`、`link`（`camera-ap`／`camera-sta`）、设备地址、`writable`；某些媒体类型可返回 `previewFormat`。热点提示不代表已连上记录仪。 |
+| `GET /api/info` | `connected`、`session`、`brand`、`link`（`camera-ap`／`camera-sta`）、设备地址、`writable`；某些媒体类型可返回 `previewFormat`。同品牌若有多种协议，现有 DDPAI 入口还返回协议名、可用文件分类及拍照能力，详见下文。热点提示不代表已连上记录仪。 |
 | `GET /api/status?session=<会话>&camMode=<镜头>` | 当前镜头状态、设备实际报告的录像状态、存储卡状态；支持时返回 `rectime`。部分设备只报告正在录像／未在录像，不应补造紧急录像状态或计时。 |
 | `GET /api/settings` · `GET /api/storage` | 实际设置值、可选档位、可读／可写能力、设备版本及 SD 卡容量。容量现有通用字段 `usedspace`、`totalspace`（MB）。 |
 
@@ -68,6 +68,7 @@
 
 1. 用户通过车机连接相应网络，模块从当前网络确认设备，认证成功后维护者在本机 `GET /api/info` 发布设备状态。
 2. DDPAI 已有 info 返回的关键字段：`connected`、`searching`、`detectedBrand`、`brand`、`session`、`link`、`ip`、`model`、`firmware`、`liveFront`、`liveRear`。还有应用版本及 API 合约版本；`writable` 是某些路由的整体权限标志，具体设置仍看各功能实际返回的写权限。例如 DDPAI 即使 info 返回 writable=false，也由 per-setting 的 write 标志确定设置能力。
+   当前 DDPAI 后端另返回 `ddpaiProtocol`（`vYou`、`NVT/DOD`、`NPD`、`Car`）、`ddpaiFileMask`（整数位图：1=普通录像、2=紧急录像、4=照片；相加表示组合，例如 5=普通录像＋照片，0=尚无对接分类）、`ddpaiCapture`（布尔值，表示当前协议是否接入公共拍照动作）。界面按这些字段处理可用分类和拍照按钮；仍须以真实设备返回为准，不能把接口存在当作拍照成功或保证设备有文件。这是现有品牌的本机映射，不是新品牌的强制字段名，也不是厂家协议。
 3. 未连接时不得发布可用 session 或实时 URL；仅候选品牌不等于连接。连接后界面绑定当前 brand/session，现有绑定要求会话标识为非零十进制数字字符串（最多 20 位），不把厂商自己的认证 token 暴露给界面。
 4. 对 DDPAI，前摄的状态读取请求示例：
    
@@ -75,7 +76,7 @@
 GET /api/status?brand=ddpai&session=10001&camMode=0
 ```
 
-实际品牌 status 返回字段各有区别，DDPAI 的状态示例是 `{"record_status":"on"}`，只有确认状态才显示正在录像／未在录像。具体 RTSP 地址或本机流由模块按设备确认；不指定未知媒体为 H.264/H.265。已有 DDPAI 预览控制会携带 brand、session、camMode、state 和当前预览 epoch；若新品牌仅需打开流，则不必模仿盯盯拍的设备控制调用。
+实际品牌 status 返回字段各有区别，DDPAI 的状态示例是 `{"record_status":"on"}`，只有确认状态才显示正在录像／未在录像；部分协议没有已确认的录像状态读取，此时不显示确定状态。具体 RTSP 地址或本机流由模块按设备确认；不指定未知媒体为 H.264/H.265。已有 DDPAI 预览控制会携带 brand、session、camMode、state 和当前预览 epoch；若新品牌仅需打开流，则不必模仿盯盯拍的设备控制调用。
 
 ### B. 文件列表 → 回放/照片 → 删除
 
