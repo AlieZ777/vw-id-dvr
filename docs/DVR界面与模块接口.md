@@ -85,7 +85,7 @@ GET /api/status?brand=ddpai&session=10001&camMode=0
 GET /api/files?brand=ddpai&session=10001&path=5&index=0&order=0&count=12
 ```
 
-DDPAI 的成功回包结构示意（字段为当前公开 module 的 JSON 标签，值为测试示例）：
+DDPAI 的成功回包结构示意（字段为现有本机接口的 JSON 标签，值为测试示例）：
 
 ```json
 {
