@@ -8,7 +8,7 @@
 | --- | --- |
 | `GET /api/info` | `connected`、`session`、`brand`、`link`（`camera-ap`／`camera-sta`）、设备地址、`writable`；某些媒体类型可返回 `previewFormat`。同品牌若有多种协议，现有 DDPAI 入口还返回协议名、可用文件分类及拍照能力，详见下文。热点提示不代表已连上记录仪。 |
 | `GET /api/status?session=<会话>&camMode=<镜头>` | 当前镜头状态、设备实际报告的录像状态、存储卡状态；支持时返回 `rectime`。部分设备只报告正在录像／未在录像，不应补造紧急录像状态或计时。 |
-| `GET /api/settings` · `GET /api/storage` | 实际设置值、可选档位、可读／可写能力、设备版本及 SD 卡容量。容量现有通用字段 `usedspace`、`totalspace`（MB）。 |
+| `GET /api/settings` · `GET /api/storage` | 实际设置值、可选档位、可读／可写能力、设备版本及 SD 卡容量。容量现有通用字段 `usedspace`、`totalspace`（十进制 MB，已用／总量），需根据实际设备单位转换，剩余容量不能直接填为已用容量。当前单存储控件不把多卷容量合并为假 SD 卡。 |
 
 品牌连接确认后建立实际设备会话。切换或断开必须使旧会话和媒体请求失效。统一能力注册仍是接入约定；现版本已有品牌专用实际入口，不能只填一个能力表就宣称模块完成。
 
@@ -27,7 +27,7 @@
 | 本机入口 | 数据与行为 |
 | --- | --- |
 | `GET /api/files?path=<分类>&index=0&order=<排序>&count=12&session=<会话>&scope=<浏览标识>` | 现有 DVR 分类编号 5=普通录像、6=紧急录像、7=照片；模块映射自己的设备分类。排序 0/1 对应最新／最早，index 是偏移。按实际返回 `total`、文件项及会话。 |
-| 文件条目 | `name`、`time`、`size`、`entryid`、`cammode` 等按设备实际提供；已确认的镜头／类型可用 `filelens`、`filetype` 表示，不根据文件名猜测。可用 `filedelete` 声明能否删除。 |
+| 文件条目 | `name`、`time`、`size`、`entryid`、`cammode` 等按设备实际提供；已确认的镜头／类型可用 `filelens`、`filetype` 表示，不根据文件名猜测。可用 `filedelete` 声明能否删除；未知镜头不得推断为前摄。已有特定协议可以用 `cammode=-1` 表示真实未知镜头，只有该协议已明确支持按稳定文件标识删除时，才允许传入该值，其它情况仍需确认镜头。 |
 | `GET /media?path=<分类>&name=<文件名>&session=<会话>` | 读取设备文件数据，录像可按需要处理 HTTP Range/206；封面支持时 `coverformat=jpeg`、`cover=1`。不允许越过当前设备会话请求任意媒体地址。 |
 | `POST /api/action`（删除） | 语义 `delete`，使用当前文件标识、分类、会话、已确认镜头及 `confirm=true`；取消不发送设备指令。 |
 
@@ -41,12 +41,12 @@
 | --- | --- |
 | 录制声音 | `audio`，`audiorecordstatus`，与实时页麦克风共享。 |
 | 水印 | `watermark`；多项目设备可通过 `watermarkoptions`（如 `picture:off|date:on`）和 `watermarkwrite` 声明实际选项及写入能力。 |
-| 录像分辨率 | `resolutionchoices`（按模块顺序）、`resolutionrow`、前后摄独立设置时的镜头相关字段；写入使用实际行号和对应会话。 |
+| 录像分辨率 | `resolutionchoices`（按模块顺序）、`resolutionrow`、前后摄独立设置时的镜头相关字段；界面行号只用于选择已返回的 `resolutiontokens` 对应值，写入按实际设备选项和当前会话。普通录像和特殊录像模式的选项不得混用。 |
 | 循环录像时长 | `duration` 或品牌相应语义，档位映射以实际设备为准。 |
 | 行驶／停车灵敏度 | `impact`、`parking` 或实际品牌专用设置语义；记录设备实际支持的档位及只读／写入能力。 |
 | Wi-Fi 配置 | `GET /api/wifi`、支持时 `POST /api/wifi`，切换 AP/STA 必须确认且不能在断线后重复执行旧请求；不返回或公开密码。 |
 | 对时 | 当前模块支持的同步时钟入口，如 `sync-clock`；设备确认后才报告同步成功。 |
-| SD 卡格式化／恢复出厂 | 支持时 `format`／`reset`，分别确认。目标是当前记录仪，取消不写入。 |
+| SD 卡格式化／恢复出厂 | 支持时 `format`／`reset`，分别确认。目标是当前记录仪，取消不写入；若设备异步执行，最初的接受回包不代表完成。必须根据同一会话实际完成结果判断，尚未适配该流程时不开放操作。 |
 
 ## 界面如何使用回包
 
@@ -126,7 +126,7 @@ Content-Type: application/json
 {"action":"delete","path":5,"entry":"101","camMode":0,"session":"10001","confirm":true}
 ```
 
-确认取消不调用厂家删除命令。成功仅在设备明确确认后返回；失效对象/会话拒绝，文件页按实际结果更新。
+确认取消不调用厂家删除命令。成功仅在设备明确确认后返回；失效对象/会话拒绝，文件页按实际结果更新。当前 NVT／DOD 分支的文件列表可能没有镜头元数据；只在该已接入分支中，实际 `cammode=-1` 且无镜头标签的条目可在确认后按文件标识删除，其他分支不得照套。
 
 ### C. 设置读取 → 写操作 → 最终回读
 
@@ -136,7 +136,7 @@ Content-Type: application/json
 GET /api/settings?brand=ddpai&session=10001&audio=1
 ```
 
-单项查询按当前设备返回 `{"audiorecordstatus":1}`（1 开、0 关）。完整 settings 可提供 `audiowrite`、`durationoptions`、`durationvalue`、`durationwrite`、`watermarkoptions`、`watermarkwrite`、`resolutionchoices`（显示文本）、`resolutiontokens`（设备实际选项）、`resolutionrow`（当前选中项）、`resolutionwrite` 等。多个选项使用映射约定的分隔方式（如 `|`），不凭空补齐档位。
+单项查询按当前设备返回 `{"audiorecordstatus":1}`（1 开、0 关）。完整 settings 可提供 `audiowrite`、`durationoptions`、`durationvalue`、`durationwrite`、`watermarkoptions`、`watermarkwrite`、`resolutionchoices`（显示文本）、`resolutiontokens`（设备实际选项）、`resolutionrow`（当前选中项）、`resolutionwrite` 等。多个选项使用映射约定的分隔方式（如 `|`），不凭空补齐档位。存储容量另用 `GET /api/storage?brand=ddpai&session=10001`，真实单存储设备的成功示例为 `{"usedspace":256,"totalspace":1024}`（MB）；若当前协议不支持、回包不完整或有多个独立存储卷，不能用零值假装有容量，现有分支会报告不可用（501 等）。
 
 ```http
 POST /api/action?brand=ddpai&session=10001
