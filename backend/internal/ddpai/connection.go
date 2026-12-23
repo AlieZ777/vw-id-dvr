@@ -1,4 +1,4 @@
-// Package ddpai implements the opt-in DDPAI vYou AP handshake.
+// Package ddpai implements the DDPAI vYou AP handshake.
 package ddpai
 
 import (
@@ -17,6 +17,7 @@ import (
 
 var ErrUnsupported = errors.New("盯盯拍 AP 设备未识别为 vYou")
 var ErrLink = errors.New("盯盯拍 AP 连接已失效或未授权")
+var ErrAuth = errors.New("盯盯拍设备认证未通过")
 
 type AP struct {
 	Interface, SSID, BSSID string
@@ -75,14 +76,26 @@ func discoveryTarget(ssid string) netip.Addr {
 	return netip.MustParseAddr("193.168.0.1")
 }
 
+// OrdinaryAP identifies only ordinary DDPAI AP hotspot names; the protocol
+// family is determined later from the recorder's replies.
+func OrdinaryAP(ssid string) bool {
+	name := strings.ToLower(ssid)
+	return strings.Contains(name, "ddpai") && !isIOV(ssid) &&
+		!strings.HasPrefix(name, "hc_ddpai_") && !strings.HasPrefix(name, "ddpai_hc_")
+}
+
+func validAP(a AP) bool {
+	real, err := net.ParseMAC(a.BSSID)
+	return interfaceName.MatchString(a.Interface) && a.Local.IsValid() && a.Local.Addr().Is4() &&
+		strings.Contains(strings.ToUpper(a.SSID), "DDPAI") && err == nil && len(real) == 6
+}
+
 func validCredentials(a AP, c Credentials) bool {
 	real, e1 := net.ParseMAC(a.BSSID)
 	want, e2 := net.ParseMAC(c.BSSID)
-	return interfaceName.MatchString(a.Interface) && a.Local.IsValid() && a.Local.Addr().Is4() &&
-		strings.Contains(strings.ToUpper(a.SSID), "DDPAI") && a.SSID == c.SSID &&
-		e1 == nil && e2 == nil && len(real) == 6 && bytes.Equal(real, want) &&
-		len(c.User) > 0 && len(c.User) <= 64 && len(c.Password) > 0 && len(c.Password) <= 128 &&
-		len(c.ClientID) > 0 && len(c.ClientID) <= 128
+	return validAP(a) && a.SSID == c.SSID && e1 == nil && e2 == nil && len(real) == 6 && bytes.Equal(real, want) &&
+		c.User != "" && c.Password != "" && c.ClientID != "" &&
+		(OrdinaryAP(a.SSID) || (len(c.User) <= 64 && len(c.Password) <= 128 && len(c.ClientID) <= 128))
 }
 
 func (a AP) allows(ip netip.Addr) bool {
@@ -101,11 +114,18 @@ func (a AP) allows(ip netip.Addr) bool {
 	return true
 }
 
-// Connect only accepts an explicitly configured AP and user-supplied device
-// credentials. The binding and the original association are checked independently of SSID.
+// Connect probes the actual joined AP before validating the certificate inputs.
+// The binding and original association are checked independently of SSID.
 func Connect(ctx context.Context, ap AP, creds Credentials, live LinkCheck) (Identity, error) {
-	if !validCredentials(ap, creds) || live == nil || !live() {
+	if !validAP(ap) || (!OrdinaryAP(ap.SSID) && !validCredentials(ap, creds)) || live == nil || !live() {
 		return Identity{}, ErrLink
+	}
+	if creds.SSID != "" || creds.BSSID != "" {
+		real, e1 := net.ParseMAC(ap.BSSID)
+		want, e2 := net.ParseMAC(creds.BSSID)
+		if creds.SSID != ap.SSID || e1 != nil || e2 != nil || !bytes.Equal(real, want) {
+			return Identity{}, ErrLink
+		}
 	}
 	target := discoveryTarget(ap.SSID)
 	if isIOV(ap.SSID) {
@@ -123,6 +143,9 @@ func Connect(ctx context.Context, ap AP, creds Credentials, live LinkCheck) (Ide
 		return Identity{}, err
 	}
 	defer wire.CloseIdleConnections()
+	if !validCredentials(ap, creds) {
+		creds = Credentials{}
+	}
 	id, err := (&client{target: target, http: wire, live: live}).connect(ctx, ap, creds)
 	if id.Live != nil {
 		id.Live.open = func(ctx context.Context, port uint16) (net.Conn, error) {
@@ -134,6 +157,10 @@ func Connect(ctx context.Context, ap AP, creds Credentials, live LinkCheck) (Ide
 	}
 	return id, err
 }
+
+type deviceRejection int
+
+func (e deviceRejection) Error() string { return fmt.Sprintf("盯盯拍设备拒绝请求：%d", e) }
 
 type client struct {
 	target  netip.Addr
@@ -195,7 +222,7 @@ func (c *client) call(ctx context.Context, method, path string, body any, out an
 		return errors.New("盯盯拍设备回包没有结果码")
 	}
 	if env.Err != nil && *env.Err != 0 {
-		return fmt.Errorf("盯盯拍设备拒绝请求：%d", *env.Err)
+		return deviceRejection(*env.Err)
 	}
 	if !c.live() {
 		return ErrLink
@@ -259,10 +286,22 @@ func (c *client) connect(ctx context.Context, ap AP, creds Credentials) (Identit
 		Manufacturer string `json:"mfr"`
 		Model        string `json:"model"`
 	}
-	if err := c.call(ctx, http.MethodPost, "/?query_devinfo", nil, &kind, false); err != nil {
-		return Identity{}, err
-	}
-	if !strings.EqualFold(kind.Manufacturer, "vYou Technology") || strings.TrimSpace(kind.Model) == "" {
+	kindErr := c.call(ctx, http.MethodPost, "/?query_devinfo", nil, &kind, false)
+	if kindErr != nil {
+		// The APK retains the vYou default after an unavailable type query.
+		// Only ordinary APs with a valid initial identity and no Car marker use it.
+		if !OrdinaryAP(ap.SSID) || !initial.valid() || ctx.Err() != nil || !c.live() {
+			return Identity{}, kindErr
+		}
+	} else if OrdinaryAP(ap.SSID) {
+		// ManufacturerEnum.getInfo returns vYou by default for unmatched
+		// manufacturers (including Unknown). A known different family never
+		// enters this vYou module.
+		switch strings.ToLower(kind.Manufacturer) {
+		case "nvt", "npd", "dod", "vm":
+			return Identity{}, ErrUnsupported
+		}
+	} else if !strings.EqualFold(kind.Manufacturer, "vYou Technology") || strings.TrimSpace(kind.Model) == "" {
 		return Identity{}, ErrUnsupported
 	}
 	var sid struct {
@@ -271,10 +310,13 @@ func (c *client) connect(ctx context.Context, ap AP, creds Credentials) (Identit
 	if err := c.call(ctx, http.MethodPost, vcam+"API_RequestSessionID", nil, &sid, false); err != nil {
 		return Identity{}, err
 	}
-	if !sessionFormat.MatchString(sid.ID) {
+	if strings.TrimSpace(sid.ID) == "" || strings.ContainsAny(sid.ID, "\r\n") || (!OrdinaryAP(ap.SSID) && !sessionFormat.MatchString(sid.ID)) {
 		return Identity{}, errors.New("记录仪未返回有效会话")
 	}
 	c.session = sid.ID
+	if creds.User == "" || creds.Password == "" || creds.ClientID == "" {
+		return Identity{}, ErrLink
+	}
 	auth := struct {
 		User     string `json:"user"`
 		Password string `json:"password"`
@@ -282,6 +324,10 @@ func (c *client) connect(ctx context.Context, ap AP, creds Credentials) (Identit
 		UID      string `json:"uid"`
 	}{creds.User, creds.Password, 0, creds.ClientID}
 	if err := c.call(ctx, http.MethodPost, vcam+"API_RequestCertificate", auth, nil, true); err != nil {
+		var rejected deviceRejection
+		if errors.As(err, &rejected) {
+			return Identity{}, fmt.Errorf("%w: %v", ErrAuth, err)
+		}
 		return Identity{}, err
 	}
 	var ability struct {
